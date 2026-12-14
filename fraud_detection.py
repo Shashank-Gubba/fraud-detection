@@ -31,6 +31,15 @@ def load_transactions(path):
     return rows
 
 
+def payment_features(row, velocity):
+    return [
+        math.log1p(float(row["amount_usd"])),
+        int(row["home_city"] != row["merchant_city"]),
+        int(row["new_device"]),
+        velocity,
+    ]
+
+
 def transaction_features(rows):
     """Yield features using only transactions already seen in the replay."""
     recent = defaultdict(deque)
@@ -39,12 +48,7 @@ def transaction_features(rows):
         history = recent[row["account_id"]]
         while history and history[0] <= timestamp - WINDOW:
             history.popleft()
-        yield [
-            math.log1p(float(row["amount_usd"])),
-            int(row["home_city"] != row["merchant_city"]),
-            int(row["new_device"]),
-            len(history),
-        ]
+        yield payment_features(row, len(history))
         history.append(timestamp)
 
 

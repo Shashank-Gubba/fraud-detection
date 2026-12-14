@@ -2,6 +2,10 @@
 
 This project compares **class-weighted logistic regression** and a **class-weighted decision tree** for flagging card payments for review. Both models replay the same 1,200 held-out synthetic transactions. Logistic regression caught **27 of 39 fraud cases** and flagged 121 legitimate payments. The decision tree caught **23 of 39** and flagged 67 legitimate payments.
 
+## Streaming extension
+
+The streaming demo uses [Apache Flink and a TensorFlow-trained classifier](streaming/README.md) to score transaction events in replay or as new files arrive. It uses the four features described below and maintains account history in Flink.
+
 ## From transaction to review alert
 
 ```mermaid
@@ -95,6 +99,7 @@ Use Python 3.11 or 3.12.
 python -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
+python generate_sample.py
 python fraud_detection.py
 python plot_results.py
 ```
@@ -103,8 +108,8 @@ On Windows PowerShell, activate with `.venv\Scripts\Activate.ps1`. The training 
 
 | File | Contents |
 | --- | --- |
-| [data/sample_transactions.csv](data/sample_transactions.csv) | Bundled synthetic transactions |
+| [generate_sample.py](generate_sample.py) | Generates the synthetic transactions |
 | [fraud_detection.py](fraud_detection.py) | Feature replay, training and evaluation for both models |
 | [plot_results.py](plot_results.py) | Regenerates charts from saved predictions and metrics |
-| [metrics.json](results/metrics.json) and [predictions.csv](results/predictions.csv) | Logistic regression metrics and test decisions |
-| [decision_tree_metrics.json](results/decision_tree_metrics.json) and [decision_tree_predictions.csv](results/decision_tree_predictions.csv) | Decision tree metrics and test decisions |
+| `results/metrics.json` and `results/predictions.csv` | Logistic regression metrics and test decisions |
+| `results/decision_tree_metrics.json` and `results/decision_tree_predictions.csv` | Decision tree metrics and test decisions |

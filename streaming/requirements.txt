@@ -1,0 +1,4 @@
+apache-flink==2.2.0
+tensorflow==2.20.0
+numpy==1.26.4
+scikit-learn==1.8.0
