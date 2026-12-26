@@ -1,4 +1,4 @@
-"""Train two fraud classifiers and evaluate it on a chronological transaction replay."""
+"""Train two fraud classifiers and evaluate them on a chronological transaction replay."""
 
 import argparse
 import csv
@@ -40,33 +40,33 @@ def payment_features(row, velocity):
     ]
 
 
-def transaction_features(rows):
+def transaction_features(rows, window=WINDOW):
     """Yield features using only transactions already seen in the replay."""
     recent = defaultdict(deque)
     for row in rows:
         timestamp = row["timestamp"]
         history = recent[row["account_id"]]
-        while history and history[0] <= timestamp - WINDOW:
+        while history and history[0] <= timestamp - window:
             history.popleft()
         yield payment_features(row, len(history))
         history.append(timestamp)
 
 
-def select_threshold(labels, scores):
+def select_threshold(labels, scores, target=TARGET_PRECISION):
     """Maximize validation recall while meeting the review precision target."""
     candidates = []
     for threshold in np.unique(scores):
         alerts = scores >= threshold
         true_positives = int(labels[alerts].sum())
         precision = true_positives / int(alerts.sum())
-        if precision >= TARGET_PRECISION:
+        if precision >= target:
             candidates.append((true_positives, precision, float(threshold)))
     return max(candidates)[2] if candidates else None
 
 
-def evaluate(path, output):
+def evaluate(path, output, *, depth=4, leaf=30, target=TARGET_PRECISION, minutes=10):
     rows = load_transactions(path)
-    features = np.asarray(list(transaction_features(rows)))
+    features = np.asarray(list(transaction_features(rows, timedelta(minutes=minutes))))
     labels = np.asarray([int(row["is_fraud"]) for row in rows])
     train_end = len(rows) * 6 // 10
     validation_end = len(rows) * 8 // 10
@@ -81,7 +81,7 @@ def evaluate(path, output):
             StandardScaler(), LogisticRegression(class_weight="balanced", random_state=42)
         ),
         "decision_tree": DecisionTreeClassifier(
-            criterion="gini", max_depth=4, min_samples_leaf=30,
+            criterion="gini", max_depth=depth, min_samples_leaf=leaf,
             class_weight="balanced", random_state=42,
         ),
     }
@@ -89,15 +89,15 @@ def evaluate(path, output):
     results = {}
     for name, model in models.items():
         results[name] = evaluate_model(
-            model, features, labels, train, validation, test, rows, output, name
+            model, features, labels, train, validation, test, rows, output, name, target, minutes
         )
     return results
 
 
-def evaluate_model(model, features, labels, train, validation, test, rows, output, name):
+def evaluate_model(model, features, labels, train, validation, test, rows, output, name, target, minutes):
     model.fit(features[train], labels[train])
     validation_scores = model.predict_proba(features[validation])[:, 1]
-    threshold = select_threshold(labels[validation], validation_scores)
+    threshold = select_threshold(labels[validation], validation_scores, target)
     scores = model.predict_proba(features[test])[:, 1]
     if threshold is None:
         alerts = np.zeros(len(scores), dtype=bool)
@@ -113,8 +113,11 @@ def evaluate_model(model, features, labels, train, validation, test, rows, outpu
 
     results = {
         "split_rows": {"train": train.stop, "validation": validation.stop - validation.start, "test": len(scores)},
-        "validation_precision_target": TARGET_PRECISION,
+        "validation_precision_target": target,
         "threshold": threshold,
+        "validation_fraud": int(labels[validation].sum()),
+        "validation_alerts": int(validation_alerts.sum()),
+        "validation_true_positives": int(labels[validation][validation_alerts].sum()),
         "validation_precision": (
             float(precision_score(labels[validation], validation_alerts))
             if validation_alerts.any() else None
@@ -122,7 +125,7 @@ def evaluate_model(model, features, labels, train, validation, test, rows, outpu
         "feature_importance_ap_drop": {
             feature: {"mean": float(mean), "std": float(std)}
             for feature, mean, std in zip(
-                FEATURE_NAMES, importance.importances_mean, importance.importances_std
+                (*FEATURE_NAMES[:-1], f"{minutes}-minute velocity"), importance.importances_mean, importance.importances_std
             )
         },
         "test": {

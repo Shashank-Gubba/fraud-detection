@@ -9,15 +9,15 @@ from pathlib import Path
 OUTPUT = Path(__file__).resolve().parent / "data" / "sample_transactions.csv"
 
 
-def main():
-    rng = random.Random(42)
+def main(seed=42, output=OUTPUT):
+    rng = random.Random(seed)
     start = datetime(2025, 1, 1, tzinfo=timezone.utc)
     cities = ("Chicago", "Denver", "Dallas", "Atlanta")
     accounts = [(rng.choice(cities), rng.lognormvariate(3.6, 0.6)) for _ in range(120)]
     bursts = {}
     timestamp = start
-    OUTPUT.parent.mkdir(parents=True, exist_ok=True)
-    with OUTPUT.open("w", newline="", encoding="utf-8") as file:
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with output.open("w", newline="", encoding="utf-8") as file:
         writer = csv.writer(file, lineterminator="\n")
         writer.writerow([
             "transaction_id", "timestamp", "account_id", "amount_usd",
