@@ -26,8 +26,12 @@ python generate_sample.py
 python -m streaming.train
 replay_dir=$(mktemp -d artifacts/replay.XXXXXX)
 python -m streaming.replay "$replay_dir"
-python -m streaming.job "$replay_dir"
+python -m streaming.job "$replay_dir" > artifacts/flink.jsonl
+python -m streaming.verify artifacts/flink.jsonl
+python -m unittest test_fraud streaming.test_job
 ```
+
+The verifier compares each transaction ID against the offline replay using the same exported model. It rejects missing, repeated, unexpected or late records, velocity or alert differences, and absolute score differences above 0.000001. The full replay matched all 6,000 transactions.
 
 The replay publishes a single file with 6,000 unlabeled events to a fresh directory. Flink prints JSON lines with transaction ID, account ID, event timestamp, velocity, risk score, and alert status. The training command prints metrics for the final 1,200 rows in chronological order and stores them with the model in `artifacts/streaming-model.json`. The cutoff is selected on the preceding validation split using the batch project's 35% precision target. These scores are from a class-weighted model trained on synthetic data.
 

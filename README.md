@@ -1,115 +1,58 @@
-# Card Transaction Fraud Detection
+# Fraud detection under a review budget
 
-This project compares **class-weighted logistic regression** and a **class-weighted decision tree** for flagging card payments for review. Both models replay the same 1,200 held-out synthetic transactions. Logistic regression caught **27 of 39 fraud cases** and flagged 121 legitimate payments. The decision tree caught **23 of 39** and flagged 67 legitimate payments.
+I built this to see how many legitimate payments a reviewer would have to check to catch one more fraud. I also wanted to see whether a streaming job could reproduce the payment history I used for training.
 
-## Streaming extension
+I started with class-weighted logistic regression to rank payments using amount, city mismatch, new device and recent account activity. I used a shallow tree to see whether combinations of those signals could shrink the review queue.
 
-The streaming demo uses [Apache Flink and a TensorFlow-trained classifier](streaming/README.md) to score transaction events in replay or as new files arrive. It uses the four features described below and maintains account history in Flink. In a replay of **6,000 synthetic transactions**, Flink matched the offline fraud scores and alerts for every transaction.
+## Why precision fell to 18.2%
 
-## From transaction to review alert
+I trained on the first 3,600 payments and used the next 1,200 to choose the cutoff that caught the most fraud while keeping precision at or above 35%. I froze that cutoff (0.6584 for logistic regression, rounded) for the last 1,200 payments.
 
-```mermaid
-flowchart TD
-    A["Transaction replay"] --> B["Build features from current payment and prior activity"]
-    B --> C["Logistic regression score"]
-    B --> D["Decision tree score"]
-    C --> E["Apply logistic regression cutoff"]
-    D --> F["Apply decision tree cutoff"]
-    E --> G["Record each model’s review decision"]
-    F --> G
-```
-
-Transactions are sorted by timestamp and transaction ID. Each row is scored using the current payment's features and earlier account activity. The replay then adds the current payment to the account history. The fraud label is reserved for model fitting and evaluation.
-
-| Feature | What it measures |
-| --- | --- |
-| Log amount | `log1p(amount_usd)` reduces the influence of very large dollar values. |
-| City mismatch | Whether the merchant city differs from the account's home city. |
-| New device | Whether the payment arrived from a device marked as new. |
-| 10-minute velocity | Number of prior payments on the same account in the previous 10 minutes. |
-
-In each predictions CSV, **`risk_score`** ranks transactions by the model's indication of fraud. Compare it with the cutoff for that model. The logistic regression cutoff is approximately **0.6584**, and the tree cutoff is approximately **0.8533**. The code applies the full-precision cutoffs. A score at or above the cutoff sets **`alert=1`** for simulated review. **`is_fraud`** is the synthetic ground-truth label. For example, logistic regression gave `tx-04829` a score of 0.7873 and flagged it, but its label was 0, so the alert was a false positive. Scores come from class-weighted models. Reading 0.80 as an 80% chance of fraud would be misleading without calibration.
-
-## How the models work
-
-### Logistic regression
-
-The pipeline standardizes the features using training-set statistics. It learns a weight for each scaled feature and an intercept. It applies the sigmoid function to the weighted sum to produce the risk score. Each coefficient describes how that feature changes the model's log-odds score with the other inputs held fixed. The inputs combine additively in log-odds, so interactions would need to be represented explicitly.
-
-### Decision tree
-
-The tree learns a sequence of if/else tests, such as whether the number of recent payments exceeds a learned cutoff. At each node, it chooses a split that reduces **Gini impurity**, a measure of how mixed the fraud and legitimate labels are. A transaction follows one path to a leaf. Its score is the class-weighted share of fraud in that leaf. The tree can learn interactions, since the next test can depend on earlier answers. Depth is capped at 4 with a minimum of 30 training rows per leaf to limit overfitting. Transactions in the same leaf share a score, so a cutoff can move a whole group into or out of review.
-
-### Training and cutoff selection
-
-Both models give the rarer fraud class more weight per example during training. The chronological split uses 3,600 rows for training, 1,200 for validation and 1,200 for testing. Each model gets its own cutoff, selected to catch the most validation fraud cases while reaching at least 35% validation precision. If no cutoff qualifies, that model issues no alerts. The test set measures performance at the chosen cutoff. Earlier account history remains available across splits.
-
-## Held-out results
-
-| Metric | Logistic regression | Decision tree |
+| Seed 42, logistic regression | Validation | Test |
 | --- | ---: | ---: |
-| Validation precision | 35.5% | 37.1% |
-| Test average precision | 0.502 | 0.365 |
-| Test alert precision | 18.2% | 25.6% |
-| Test fraud recall | 69.2% | 59.0% |
-| Test alert rate | 12.3% | 7.5% |
-| Fraud caught / missed | 27 / 12 | 23 / 16 |
-| Legitimate flagged / below cutoff | 121 / 1,040 | 67 / 1,094 |
-| Total alerts | 148 | 90 |
+| Fraud cases | 70 | 39 |
+| Fraud caught | 49 | 27 |
+| Legitimate payments flagged | 89 | 121 |
+| Recall | 70.0% | 69.2% |
+| Precision | 35.5% | 18.2% |
 
-![Precision–recall curves for both models with dots at their actual cutoffs.](docs/precision-recall.png)
+The model still caught about seven in ten frauds. There were fewer frauds to catch, and the false positive rate rose from 7.9% to 10.4%. Even with the original 89 false alerts, 27 catches would have given only 23.3% precision.
 
-The dots mark the cutoffs chosen on validation data. The dashed line is the **3.25% fraud prevalence** on the test set, a reference for random ranking. Both models' test precision fell below the validation target.
+I regenerated the data and refit both models for seeds 0–49. Logistic regression met the validation target every time but missed it on **27 of 50** test sets. Mean precision went from 37.7% to 36.6%. Seed 42 had the second-lowest test precision. The large drop was unusual, but missing the target was common.
 
-![Review queues of 148 alerts for logistic regression and 90 for decision tree, split into fraud and legitimate payments.](docs/triage-outcomes.png)
+On seed 42 the tree caught 23 frauds in 90 alerts. Logistic regression caught four more at the cost of 58 more reviews overall.
 
-At these cutoffs, the tree generated **58 fewer alerts** and missed **four more fraud cases** than logistic regression. The trade-off is review workload versus fraud coverage. These figures describe the bundled synthetic data.
+![Review workload by model](docs/triage-outcomes.png)
 
-## What the metrics tell you
+## Which settings mattered?
 
-| Metric | What it answers | Why it matters |
-| --- | --- | --- |
-| Precision | Of all flagged transactions, how many were fraud? | Measures how much of the review queue is actionable. |
-| Recall | Of all fraud cases, how many were flagged? | Measures coverage and shows how much fraud slips past the cutoff. |
-| Average precision | How well does the model rank fraud as the cutoff moves? | Summarizes the precision–recall curve and is useful when fraud is rare. |
-| Alert rate | What share of all transactions is flagged? | Translates model decisions into review workload. |
-| False positives and false negatives | How many legitimate payments were flagged, and how many fraud cases were missed? | Shows the two kinds of error in counts a reviewer can interpret. |
-| p-value | Under a specified null hypothesis and its assumptions, how likely is a result at least as extreme as the observed one? | Answers an inference question. This project does not compute p-values. It evaluates predictive performance on held-out data and uses permutation importance to measure feature reliance. |
+I kept the original defaults and changed one setting at a time on seeds 0–9. These are exploratory averages from the [individual runs](sensitivity.csv).
 
-## Which features matter most?
+- **Tree depth** — Depth 2 never found a qualifying cutoff. Depth 4 caught 24.4% of frauds versus 26.3% at depth 6, with higher precision (51.0% versus 42.3%).
+- **Minimum leaf size** — I tried 10, 30 and 60 rows to see how much support each rule needed. Ten beat the original 30 on recall (28.5% versus 24.4%). At 60, four runs produced no alerts.
+- **Precision target** — I used 35% as a working budget of roughly three reviews per catch. At targets of 25%, 35% and 45%, logistic regression averaged 59.2%, 47.6% and 36.4% recall.
+- **Velocity** — I counted prior payments on the same account to pick up bursts. Payments exactly ten minutes old drop out. At 5, 10 and 20 minutes, logistic regression averaged 0.467, 0.448 and 0.418 average precision.
 
-![Grouped feature importance chart showing the drop in average precision after shuffling each feature for both models.](docs/feature-importance.png)
+## Reproduce the experiment
 
-Each feature is shuffled 30 times on the same held-out transactions while the trained model stays fixed. The table shows the **mean drop in average precision**. A larger drop indicates that the model depended more on that feature for its ranking. The chart's error bars show one standard deviation across shuffles. They describe shuffle variability rather than sampling uncertainty.
-
-| Feature | Logistic regression AP drop | Decision tree AP drop |
-| --- | ---: | ---: |
-| Log amount | 0.113 | 0.114 |
-| City mismatch | 0.172 | 0.193 |
-| New device | 0.230 | 0.237 |
-| 10-minute velocity | 0.166 | 0.023 |
-
-New device had the largest impact on both models. Shuffling velocity hurt logistic regression substantially more than it hurt this tree. These are model-level results on the synthetic test set. A correlation between features can affect permutation importance, and the values do not establish causation or explain any single alert.
-
-## Run locally
-
-Use Python 3.11 or 3.12.
+Run from the repo root with Python 3.12.
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate
 python -m pip install -r requirements.txt
 python generate_sample.py
 python fraud_detection.py
-python plot_results.py
+python -m unittest test_fraud
+python sensitivity.py
 ```
 
-On Windows PowerShell, activate with `.venv\Scripts\Activate.ps1`. The training script writes both models' outputs to `results/`, and the plotting script refreshes the README charts in `docs/`.
+The first two scripts generate the sample and local results. The sweep uses temporary data and rewrites `sensitivity.csv`. Empty settings mean defaults. Blank validation precision means no qualifying cutoff, with zero alerts and zero reported test precision and recall. Run `python plot_results.py` to refresh the charts.
 
-| File | Contents |
-| --- | --- |
-| [generate_sample.py](generate_sample.py) | Generates the synthetic transactions |
-| [fraud_detection.py](fraud_detection.py) | Feature replay, training and evaluation for both models |
-| [plot_results.py](plot_results.py) | Regenerates charts from saved predictions and metrics |
-| `results/metrics.json` and `results/predictions.csv` | Logistic regression metrics and test decisions |
-| `results/decision_tree_metrics.json` and `results/decision_tree_predictions.csv` | Decision tree metrics and test decisions |
+In a bounded replay, all 6,000 Flink outputs matched offline velocity and alert decisions, with scores within 0.000001. Both paths used the same exported weights.
+
+See the [Flink replay](streaming/README.md) for the separate TensorFlow model and the [comparison script](streaming/verify.py).
+
+## Limitations and next step
+
+Synthetic bursts and class-weighted scores limit what these numbers say about real payments. Changing seeds changes training and both evaluation samples together, so this experiment cannot isolate test-set noise. I’d compare five and ten minutes on fresh time periods with a fixed daily review capacity.
+
+I used ChatGPT to help write code, run the experiments, check the results and edit this README.
